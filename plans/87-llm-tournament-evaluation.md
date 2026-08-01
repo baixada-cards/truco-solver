@@ -85,21 +85,33 @@ tests happen on them with zero LLM spend. Four rungs:
 | `greedy` | play the cheapest card that wins the round else the smallest; accept truco above a hand-strength threshold; never bluff | "competent beginner" — the interesting mid-rung |
 | `solver` | CFR checkpoint policy | ceiling and absolute anchor |
 
-**On the proposed floor policy: it really is an exact 0%, and that is a
-property to exploit rather than a datapoint.** Verified against the engine:
-`Action::PlayFaceDown` (`truco-engine`, `crates/truco-engine/src/actions.rs`)
-is rejected in round 1 (test `rejects_hidden_card_in_first_round` in
-`tests/engine_behaviors.rs`), and a face-down card **loses to any face-up
-card, even the weakest** (`crates/truco-engine/src/rules.rs`). So the
-policy can win at most round 1 and then loses rounds 2 and 3 by construction;
-it never raises, so it never wins by fold either. Against any opponent that
-plays face up it wins exactly zero hands.
+**Correction (measured 2026-07-31): the floor policy is not an exact 0%, and
+no policy can be against an opponent that never raises.** An earlier draft of
+this plan claimed it was; implementing it disproved that. The engine facts were
+right — face-down play is illegal in round 1 (`hidden_play_allowed` requires a
+completed round) and a face-down card loses to any face-up card, even the
+weakest (`truco-engine`, `crates/truco-engine/src/rules.rs`) — but the
+inference was wrong twice over:
 
-That makes it a superb **assertion** — the pilot's first CI check is "floor
-baseline scores exactly 0; any win is a harness bug" — and useless as a
-*calibration* point: no gradient, and SPRT terminates after one match. It is
-also the right red-flag detector for the LLM layer: any model that fails to
-beat it decisively has a prompt/parse problem, not a skill problem.
+1. Winning a hand takes two of three rounds, so *losing* one takes two lost
+   rounds, and hiding is available for at most some of them.
+2. The solver abstraction prunes face-down play for the **responder** in any
+   round after the first, as directly dominated (`game_tree.rs`,
+   `responding_after_round_one`). A floor player therefore plays face up
+   whenever it responds, and can take a round with a card it happened to keep
+   back.
+
+Measured: **4.9% of hands** against `strongest_face_up` (984/20000), while
+still losing essentially every match.
+
+The exact invariant lives elsewhere: against a **raiser** the floor folds every
+raise and so wins exactly zero hands — measured 0/20000 against `always_raise`.
+That is the assertion the harness carries
+(`evaluate::tests::floor_baseline_scores_zero_against_a_raiser`), and it is
+still a useless *calibration* point: no gradient, SPRT stops at the earliest
+permitted observation. It remains the right red-flag detector for the LLM
+layer: a model that fails to beat it decisively has a prompt/parse problem, not
+a skill problem.
 
 `greedy` is the rung that actually calibrates the harness, because it produces
 a moderate, unknown-sign edge against `random-legal` and a large but finite
@@ -111,9 +123,11 @@ in `truco-policy-format/src/info_set.rs`), so every baseline above is inside
 the solver's action space and is q-loss scorable.
 
 **Acceptance test for the q-loss scorer (Phase 2):** mean q-loss must rank
-`solver` ≈ 0 < `greedy` < `random-legal` < `always-fold`. If that ordering
+`solver` ≈ 0 < `greedy` < `random-legal` < `hide_and_fold`. If that ordering
 does not come out, the scorer is wrong — do not spend a cent on LLMs until it
-does.
+does. This one cannot run as a unit test: it needs a real converged band, and
+building a tree locally is a 6 GB+ operation. It runs deliberately, against a
+downloaded band, as the gate on Phase 3.
 
 ## Effort levels and model configuration
 
@@ -172,34 +186,92 @@ Missing pieces (modest, harness-level):
 - Match-level (first-to-12) simulation rather than per-hand only.
 - Confidence intervals / SPRT termination.
 - Per-decision q-loss scorer against a loaded checkpoint.
-- An adapter that lets an external (LLM) decision source play against a
-  solver `Strategy`.
+- A decision-transcript format both sides agree on, so an external (LLM)
+  decision source can be scored without any cross-repo runtime edge.
 
-Repository boundaries (new topology): evaluation primitives (baselines,
-pairing, SPRT, match play, q-loss scorer) belong **here** in `truco-solver`.
-Provider-backed LLM play belongs to `truco-bots`, and bots must never depend
-on the solver crate; there is also no approved solver→bots Cargo edge. The
-orchestrator that combines both therefore lives either (a) in the `truco`
-integration repo (owner of cross-repository E2E), driving LLMs via
-`truco-server`/`truco-bots` and the solver via its CLI; or (b) as a Python
-harness under `autoresearch/` (which already carries Anthropic/OpenAI clients)
-talking to solver CLIs — no crate edge involved. Default to (b) for the pilot;
-promote to (a) if it becomes a product surface.
+## Repository split (decided 2026-07-31)
+
+Three-way, because no single existing repo can hold the experiment:
+`truco-bots` must not depend on the solver, and `truco-solver` has no approved
+edge to bots. A new repo sitting *above* both creates neither forbidden edge.
+
+| Repo | Owns |
+| --- | --- |
+| `truco-solver` (this one) | evaluation primitives: baselines, mirrored pairing, match play, SPRT, intervals, decision transcripts, q-loss scorer. Plus this plan, as the research record. |
+| `truco-bots` | provider-backed LLM play — `LlmBot`, prompt shaping, parsing. Unchanged. |
+| `truco-arena` (new, private) | the experiment: model/effort configs, orchestration, cost accounting, results, Bradley–Terry fit. Depends on engine + bots + solver; nothing depends on it. |
+
+The primitives stay here deliberately. They are general strategy-evaluation
+machinery, not tournament-specific — plan 83's neural track and any distilled
+student want the same scoring — and the q-loss math already half-exists in
+`teacher_export.rs` as the `gap_pp` computation. Moving them into a private
+single-experiment repo would cost the solver its own evaluation harness.
+
+Why `truco-arena` is a Rust workspace rather than a Python harness: `truco-bots`
+is library-only (no `[[bin]]` in any of its three crates), so a Python
+orchestrator cannot reuse `LlmBot` and would re-implement prompt shaping and
+parsing — benchmarking a prompt the product does not ship, which quietly
+invalidates the headline result. Rust git-deps get the shipping prompt for
+free. Python remains the right tool for stats and plots, fed from transcripts.
+
+**The join is a transcript file, not a live call.** Whoever plays emits one
+record per decision — deterministic info-set key, legal actions, chosen action,
+plus cost/token/fallback metadata — and `truco-solver` scores that transcript
+offline against a checkpoint. Consequences: no cross-repo runtime coupling is
+required for scoring; the scorer is reusable for human transcripts later; and
+re-scoring against a better checkpoint costs zero LLM dollars, which matters
+because plan 86's campaign will produce a stronger anchor than whatever exists
+when the tournament first runs.
+
+`truco-arena` pins each dependency to an immutable revision the way the `truco`
+integration repo's `stack.lock.json` does, rather than tracking branches. It is
+private for API keys, cost data, and prompt IP; keys are never committed
+regardless of repo visibility.
 
 ## Phases
 
-### Phase 1 — statistics harness (no LLM spend)
+### Phase 1 — statistics harness (no LLM spend) — DONE 2026-07-31
 
-The four baselines, mirrored-deal match-level simulation, SPRT, and
-Wilson/Clopper–Pearson CIs in `truco-solver`. Validate on the known-ordering
-ladder; assert the floor baseline scores exactly 0. Measure the *realized*
-variance reduction from mirroring so the LLM budget forecast is empirical
-rather than theoretical.
+`crates/truco-solver/src/evaluate.rs`: `DealTable`, `play_match` (first-to-N,
+alternating dealer, separate deal and play RNGs), `play_mirrored_pair`, `Sprt`,
+`run_mirrored_sprt`, `wilson_interval`, plus `DecisionRecord` capture. Baselines
+`hide_and_fold`, `greedy`, and `UniformRandomStrategy` join the existing
+`strongest_face_up`, `always_raise`, `always_fold`, and `weakest_then_hide` in
+`strategy.rs`.
 
-### Phase 2 — q-loss scorer (no LLM spend)
+Notes on what got built versus what this plan first specified:
 
-Per-decision match-equity loss vs a checkpoint, with a reach threshold guard.
-Gate on the baseline-ordering acceptance test above.
+- **Clopper–Pearson deferred.** Wilson is closed-form and behaves at the
+  extremes, which is where the floor baseline lives; exact intervals would need
+  an inverse incomplete beta and therefore a new dependency. Revisit only if a
+  reviewer asks for exact coverage.
+- **The SPRT observes mirrored *pairs*, not individual matches.** The two
+  matches in a pair share their deals and are not independent, so feeding them
+  in separately would understate variance and stop too early. The LLR uses the
+  bounded-variable normal approximation with variance estimated from the
+  observations, plus a variance floor and a `min_observations` gate so a
+  perfectly one-sided run cannot decide on a single pair.
+- **Realized variance reduction is reported, not assumed**:
+  `SprtRun::variance_reduction` compares paired against unpaired per-match
+  variance, so the budget forecast can be empirical as intended.
+- Self-play on a deterministic strategy must split its mirrored pair exactly
+  1–1; that invariant is what proves both matches really see the same deals.
+
+### Phase 2 — q-loss scorer (no LLM spend) — DONE 2026-07-31
+
+`crates/truco-solver/src/q_loss.rs`: `decision_loss_pp` (the `gap_pp`
+computation from `teacher_export.rs`, now shared via a public
+`PP_PER_Q_UNIT`), `score_decisions`, the `QSource` trait, `TeacherQSource` over
+a `.teach` band plus its metadata sidecar, and `load_band_meta` to complement
+the existing `save_band_meta`.
+
+Design notes: the reach guard thresholds the *counterfactual* weight (own ×
+opponent reach), not either reach alone. Unscoreable decisions are counted in
+three separate buckets — `missing`, `unmatched_action`, `skipped_low_reach` —
+and surfaced through `QLossReport::coverage`, because a mean q-loss computed
+over 20% of a transcript is not a measurement. `TeacherQSource::new` refuses a
+band-meta/`.teach` length mismatch outright: `.teach` is positional and carries
+no keys, so the wrong sidecar would misattribute every q-value silently.
 
 ### Phase 3 — effort ladder, then the tournament
 

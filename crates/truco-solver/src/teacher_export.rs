@@ -49,7 +49,9 @@ const MAGIC: u64 = 0x5452_5543_4f54_4541; // "TRUCOTEA"
 /// v2 adds the `pts_values` section (one-shot-deviation hand-point values)
 /// after `q_values`; v1 files are no longer produced or read.
 const VERSION: u64 = 2;
-const PP_PER_Q_UNIT: f64 = 50.0;
+/// Match-equity percentage points per unit of q. The conversion that makes a
+/// raw q gap comparable to a winrate — see `q_loss` for the scoring use.
+pub const PP_PER_Q_UNIT: f64 = 50.0;
 pub const RESIDUE_ASSERT_Q_GAP_PP: f64 = 5.0;
 pub const RESIDUE_ASSERT_MAX_INFO_SET_MASS: f64 = 0.03;
 pub const PURIFY_MAX_PROB: f64 = 0.01;

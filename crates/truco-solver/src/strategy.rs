@@ -2,7 +2,32 @@ use std::collections::HashMap;
 
 use smallvec::SmallVec;
 
+use crate::abstraction::AbstractCard;
 use crate::info_set::{AbstractAction, InfoSet, InfoSetKey};
+
+/// Pick the action with the weakest card among those `extract` matches.
+fn weakest_of(
+    actions: &[AbstractAction],
+    extract: impl Fn(&AbstractAction) -> Option<AbstractCard>,
+) -> Option<AbstractAction> {
+    actions
+        .iter()
+        .filter_map(|a| extract(a).map(|c| (c, *a)))
+        .min_by_key(|(c, _)| *c)
+        .map(|(_, a)| a)
+}
+
+/// Pick the action with the strongest card among those `extract` matches.
+fn strongest_of(
+    actions: &[AbstractAction],
+    extract: impl Fn(&AbstractAction) -> Option<AbstractCard>,
+) -> Option<AbstractAction> {
+    actions
+        .iter()
+        .filter_map(|a| extract(a).map(|c| (c, *a)))
+        .max_by_key(|(c, _)| *c)
+        .map(|(_, a)| a)
+}
 
 /// Action-probability vector, inline-allocated: no solver node has more than
 /// ~7 abstract actions (3 face-up + 3 face-down plays + a raise), so strategy
@@ -376,6 +401,79 @@ impl PureStrategy {
         })
     }
 
+    /// The evaluation floor (plan 87): never raises, folds to every raise,
+    /// plays face-down whenever that is legal, and otherwise plays its weakest
+    /// card face-up.
+    ///
+    /// **This is not a guaranteed 0% policy, and no policy can be** against an
+    /// opponent that never raises. Winning a hand takes two of three rounds, so
+    /// losing one takes two lost rounds — but hiding is only ever available for
+    /// *some* of a hand's decisions. Face-down play is illegal in round 1
+    /// (`truco-engine`: `hidden_play_allowed` requires a completed round), and
+    /// the solver abstraction additionally prunes it for the *responder* in any
+    /// later round as directly dominated (`game_tree.rs`,
+    /// `responding_after_round_one`). A floor player therefore plays face up
+    /// whenever it responds, and can win with a card it happened to retain:
+    /// measured at **4.9%** of hands against [`Self::strongest_face_up`]
+    /// (984/20000), though it still loses essentially every *match*.
+    ///
+    /// Where it *is* an exact invariant is against a raiser: it folds every
+    /// raise, so it wins exactly zero hands against [`Self::always_raise`] —
+    /// measured 0/20000. That is the harness assertion worth having.
+    ///
+    /// Distinct from [`Self::always_fold`] (which never hides) and from
+    /// [`Self::weakest_then_hide`] (which accepts raises).
+    pub fn hide_and_fold() -> Self {
+        Self::new(|_, actions| {
+            for &a in actions {
+                if matches!(a, AbstractAction::Fold | AbstractAction::FoldEleven) {
+                    return a;
+                }
+            }
+            weakest_of(actions, |a| match a {
+                AbstractAction::PlayFaceDown(c) => Some(*c),
+                _ => None,
+            })
+            .or_else(|| {
+                weakest_of(actions, |a| match a {
+                    AbstractAction::PlayFaceUp(c) => Some(*c),
+                    _ => None,
+                })
+            })
+            .unwrap_or(actions[0])
+        })
+    }
+
+    /// A competent-beginner reference (plan 87): plays its strongest card face
+    /// up, never hides, never raises, and accepts a raise or a mão-de-onze
+    /// only when its starting hand holds a manilha.
+    ///
+    /// This is the rung that actually calibrates the harness — unlike the
+    /// floor it has a real, moderate, unknown-sign edge over random play.
+    pub fn greedy() -> Self {
+        Self::new(|info_set, actions| {
+            let strong = info_set
+                .starting_hand
+                .iter()
+                .any(|c| matches!(c, AbstractCard::Manilha(_)));
+            for &a in actions {
+                let take = match a {
+                    AbstractAction::AcceptRaise | AbstractAction::AcceptEleven => strong,
+                    AbstractAction::Fold | AbstractAction::FoldEleven => !strong,
+                    _ => false,
+                };
+                if take {
+                    return a;
+                }
+            }
+            strongest_of(actions, |a| match a {
+                AbstractAction::PlayFaceUp(c) => Some(*c),
+                _ => None,
+            })
+            .unwrap_or(actions[0])
+        })
+    }
+
     /// Strategy that always raises when possible, never folds.
     pub fn always_raise() -> Self {
         Self::new(|_, actions| {
@@ -408,6 +506,25 @@ impl PureStrategy {
                 .copied()
                 .unwrap_or(actions[0])
         })
+    }
+}
+
+/// Uniform play over whatever is legal (plan 87): the variance-heavy control
+/// that, unlike the hand-written baselines, actually exercises every branch of
+/// the action space — raises, accepts, folds, and face-down plays alike.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UniformRandomStrategy;
+
+impl Strategy for UniformRandomStrategy {
+    fn action_probabilities(
+        &self,
+        _info_set: &InfoSet,
+        legal_actions: &[AbstractAction],
+    ) -> ActionDistribution {
+        let p = 1.0 / legal_actions.len() as f64;
+        ActionDistribution {
+            actions: legal_actions.iter().map(|&a| (a, p)).collect(),
+        }
     }
 }
 
