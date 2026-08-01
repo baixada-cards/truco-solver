@@ -484,7 +484,10 @@ impl SprtRun {
         // variance of a pair mean against the variance of a single match needs
         // the pair variance doubled to put both on a per-match footing.
         let paired_per_match = self.pair_variance * 2.0;
-        if paired_per_match <= 0.0 {
+        if paired_per_match <= 0.0 || self.match_variance <= 0.0 {
+            // A perfectly one-sided run has no variance on either footing, so
+            // the ratio is undefined rather than zero. Reporting 0.0 there
+            // would read as "mirroring hurt", which is not what happened.
             return None;
         }
         Some(self.match_variance / paired_per_match)
@@ -795,6 +798,26 @@ mod tests {
             );
             assert!(record.hand < outcome.hands_played);
         }
+    }
+
+    #[test]
+    fn variance_reduction_is_undefined_for_a_one_sided_run() {
+        let deals = DealTable::new();
+        let floor = PureStrategy::hide_and_fold();
+        let raiser = PureStrategy::always_raise();
+        let run = run_mirrored_sprt(
+            &deals,
+            &floor,
+            &raiser,
+            SprtConfig::default(),
+            &short_match(),
+            200,
+            1,
+        );
+        // Every match went the same way, so neither footing has any variance;
+        // the ratio is undefined, not zero.
+        assert_eq!(run.match_variance, 0.0);
+        assert_eq!(run.variance_reduction(), None);
     }
 
     #[test]

@@ -44,8 +44,10 @@ expensive" is therefore entirely a function of how close the models are.
    statistical downside.
 2. **Mirrored deals.** Play each seeded deal twice with seats swapped and
    analyze pairs. Card strength explains a large share of truco hand outcomes,
-   so this removes most luck variance. Pairing is clean per-hand; full matches
-   diverge after the first differing decision, which is why lever 3 matters.
+   so pairing cancels much of it. Pairing is clean per-hand; full matches
+   diverge after the first differing decision, which is why lever 3 matters —
+   and, as the Phase 1 measurements below show, why match-level mirroring only
+   returns ~1.5–2× rather than the order of magnitude first assumed here.
 3. **Solver-anchored scoring — this repo's unfair advantage.** Converged CFR
    checkpoints provide per-infoset q-values and the `PP_PER_Q_UNIT = 50`
    match-equity conversion. Two uses:
@@ -254,6 +256,44 @@ Notes on what got built versus what this plan first specified:
 - **Realized variance reduction is reported, not assumed**:
   `SprtRun::variance_reduction` compares paired against unpaired per-match
   variance, so the budget forecast can be empirical as intended.
+
+**Measured baseline round robin (first to 12, SPRT 0.50 vs 0.55, α=β=0.05,
+budget 400 pairs, `truco-arena`, 2026-07-31):**
+
+| A | B | pairs | A rate | verdict |
+| --- | --- | ---: | ---: | --- |
+| hide_and_fold | random_legal | 20 | 0.225 | no edge for A |
+| hide_and_fold | greedy | 16 | 0.125 | no edge for A |
+| hide_and_fold | strongest_face_up | 16 | 0.000 | no edge for A |
+| random_legal | greedy | 40 | 0.362 | no edge for A |
+| random_legal | strongest_face_up | 19 | 0.211 | no edge for A |
+| greedy | strongest_face_up | 400 | 0.526 | **undecided at budget** |
+
+The ladder orders as designed and the lopsided pairings cost 16–40 pairs
+apiece, which is SPRT doing exactly its job. The last row is the interesting
+one: `greedy` and `strongest_face_up` are a genuine near-tie, still undecided
+after 800 matches. That is the sample-size table's 52/48 row showing up in
+practice, and it is the shape every LLM-vs-LLM pairing should be expected to
+take.
+
+**Correction — mirroring buys far less than this plan claimed.** The text above
+says mirrored deals "remove most luck variance". Measured, the realized
+reduction is **0.93×–1.14× on the lopsided pairings and 1.78× on the close
+one** — useful, but nothing like an order of magnitude. The cause is the
+caveat already written into lever 2: pairing is clean per *hand*, and full
+matches diverge after the first differing decision, so most of the shared-deal
+correlation is destroyed before the match ends. Two consequences:
+
+1. Budget forecasts should assume roughly **1.5–2× savings from mirroring**,
+   not "most of the variance".
+2. This strengthens the case for q-loss as the *primary* statistic rather than
+   a supporting one. Per-decision scoring does not depend on matches staying
+   correlated, so it is the lever that actually changes the cost curve.
+
+Worth trying before Phase 3: mirror at the *hand* level (replay the same deal
+from a common score with seats swapped) rather than the match level. That keeps
+the pairing intact where the correlation actually lives, at the cost of no
+longer measuring match play directly.
 - Self-play on a deterministic strategy must split its mirrored pair exactly
   1–1; that invariant is what proves both matches really see the same deals.
 
