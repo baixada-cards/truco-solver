@@ -7,7 +7,8 @@ publish = false
 description = "Versioned policy interchange contract for Baixada Truco"
 
 [dependencies]
-ahash = "0.8"
+# Persisted TPB1 v1 information-set keys depend on this hash implementation.
+ahash = "=0.8.12"
 memmap2 = "0.9.11"
 serde.workspace = true
 serde_json.workspace = true
