@@ -2241,6 +2241,15 @@ ever going to move by construction.
 
 ## Technical choices worth documenting
 
+The December 2026 evaluation review separated observed paired variance from
+the variance floor used by the sequential stopping rule. Deterministic
+mirrored self-play gives a split in every pair and zero observed pair
+variance. Its finite stopping denominator must not appear as measured
+variance reduction. An unfinished match now stops its comparison without a
+verdict or a scored observation from that pair. Neither correction changes
+the CFR training loop, game-tree action abstraction, or policy-format keys.
+See [plan 87](plans/87-llm-tournament-evaluation.md) for the evaluation policy.
+
 - **Rust** for the solver: zero-cost abstractions, no GC pauses during CFR
   iteration, easy interop with the existing game engine crate.
 - **Pre-built arena trees** rather than dynamic traversal: 30× per-iteration
