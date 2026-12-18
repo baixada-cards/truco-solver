@@ -72,8 +72,8 @@ bracket to ~$12–16K. See §5 and `SOLVER_BENCHMARKS.md` 2026-07-17.
 ## 3. What is actually solved exactly (the SL dataset boundary)
 
 Genuine from-scratch CFR solves at tight ε (not transfers). This is the exact
-region — everything else in the shipped Study release is transferred/certified,
-NOT exact.
+region. The shipped Study release combines native profiles and certified
+transfers with the five refined checkpoints described below.
 
 | region | run / GCS bucket | coverage | ε (raw) |
 |---|---|---|---|
@@ -84,8 +84,11 @@ NOT exact.
 | refined tremble variants | `tremble-refine-20260711/`, `br-gap-20260711/` | 5 shipped spots, off-path repaired | tight |
 
 **Not exact:** 10×9, 9×9, and everything with `min(score) ≤ 8`. The 225-profile
-Study release (`profile-transfer-fleet-20260716`) is **5 exact checkpoints +
-220 transfers** — do not treat it as an exact corpus.
+Study release (`profile-transfer-fleet-20260716`) contains **5 refined checkpoints,
+192 certified transfers, and 28 converged native profiles**. The transfers
+passed the fleet's 0.01 raw exploitability gate (see item 30 of
+`RESEARCH_NARRATIVE.md`). Treat the release's profiles according to their
+individual certification and provenance.
 
 So the affordable exact frontier reached is essentially **10×10 + the entire
 mão-de-onze row**. In cost terms (§2), that is the two cheapest tiers; the

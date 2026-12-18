@@ -1,6 +1,7 @@
 # 87 — LLM tournament: winrate measurement and solver-anchored evaluation
 
-Status: SCOPED 2026-07-31 (1v1 pilot approved; nothing implemented yet).
+Status: Phase 1 and Phase 2 implemented locally. The 1v1 pilot is approved,
+and provider-backed tournaments have yet to begin.
 
 Origin: user brainstorm 2026-07-24 (pre-migration monorepo session), preserved
 and scoped into a pilot on 2026-07-31. Numbered 87 because plan 86 is compute
@@ -255,7 +256,17 @@ Notes on what got built versus what this plan first specified:
   perfectly one-sided run cannot decide on a single pair.
 - **Realized variance reduction is reported, not assumed**:
   `SprtRun::variance_reduction` compares paired against unpaired per-match
-  variance, so the budget forecast can be empirical as intended.
+  variance, so the budget forecast can be empirical as intended. It uses the
+  raw sample variance, while the LLR uses a separately reported stopping
+  variance with its existing floor. If either raw variance is zero the
+  reduction ratio is undefined, including deterministic self-play that splits
+  every pair exactly 1–1.
+- **Unfinished matches invalidate a pair.** The strategy comparison stops
+  with an incomplete status on the first pair containing an unfinished match.
+  Neither member of that pair contributes evidence, even when one match
+  finished. Report the attempted and observed pair counts plus the unfinished
+  match count. This avoids attributing an evaluation failure to strategy B or
+  selectively discarding failed pairs while continuing the sequential test.
 
 **Measured baseline round robin (first to 12, SPRT 0.50 vs 0.55, α=β=0.05,
 budget 400 pairs, `truco-arena`, 2026-07-31):**

@@ -19,11 +19,12 @@ dev = [
 
 [tool.uv]
 exclude-newer = "7 days"
-# GHSA security update: permit fully patched GitPython 3.1.55, published
-# 2026-07-23, before the normal age gate.
-exclude-newer-package = { gitpython = "2026-07-24T00:00:00Z" }
 package = false
+constraint-dependencies = [
+    "gitpython>=3.1.62",
+    "urllib3>=2.8.0",
+    "pyasn1>=0.6.5",
+]
 
 [tool.uv.pip]
 exclude-newer = "7 days"
-exclude-newer-package = { gitpython = "2026-07-24T00:00:00Z" }

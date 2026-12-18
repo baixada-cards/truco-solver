@@ -11,7 +11,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 bincode = { version = "2.0", features = ["serde"] }
 rand = { workspace = true }
-ahash = "0.8"
+# Match the TPB1 policy format pin and preserve persisted treepack hashes.
+ahash = "=0.8.12"
 smallvec = { version = "1.11", features = ["serde"] }
 log = "0.4"
 env_logger = "0.11"

@@ -19,7 +19,7 @@
 //! Nothing here knows about LLMs. Anything implementing [`Strategy`] plays.
 
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::{Rng, RngExt, SeedableRng};
 use truco_engine::{Player, Score};
 
 use crate::abstraction::{enumerate_deals, AbstractDeal, TurnupClass};
@@ -171,8 +171,9 @@ pub fn play_match(
         };
 
         let Ok(state) = TraversalState::from_deal(dealer, score.clone(), tc, deal) else {
-            // Not a playable deal at this score; draw another.
-            continue;
+            // A deal that cannot be played invalidates the match. Silently
+            // resampling would change the paired deal stream.
+            break;
         };
 
         let Some((winner, value)) = play_hand(
@@ -266,14 +267,18 @@ pub struct PairOutcome {
 }
 
 impl PairOutcome {
-    /// Matches won by strategy A across the pair: 0, 1 (split), or 2.
+    /// Finished matches won by strategy A across the pair.
     pub fn a_match_wins(&self) -> u8 {
         u8::from(self.match_a.won_by(0)) + u8::from(self.match_b.won_by(1))
     }
 
-    /// A's share of the pair in `[0, 1]` — the observation the SPRT consumes.
-    pub fn a_score(&self) -> f64 {
-        f64::from(self.a_match_wins()) / 2.0
+    /// A's share of a complete pair in `[0, 1]`. An unfinished match means
+    /// the whole pair is unavailable as an SPRT observation.
+    pub fn a_score(&self) -> Option<f64> {
+        if self.match_a.winner.is_none() || self.match_b.winner.is_none() {
+            return None;
+        }
+        Some(f64::from(self.a_match_wins()) / 2.0)
     }
 }
 
@@ -345,8 +350,8 @@ pub struct SprtConfig {
     pub min_observations: u64,
 }
 
-/// Variance floor for the LLR. Prevents division by zero on a perfectly
-/// one-sided run without materially affecting a run that has any spread.
+/// Variance floor for the LLR. Keeps the stopping rule finite when all
+/// observations are identical.
 pub const MIN_VARIANCE: f64 = 1e-4;
 
 impl Default for SprtConfig {
@@ -371,6 +376,8 @@ pub enum SprtStatus {
     AcceptH0,
     /// H1 accepted: the edge is real.
     AcceptH1,
+    /// Comparison stopped because at least one match did not finish.
+    Incomplete,
 }
 
 /// Running SPRT state.
@@ -410,15 +417,20 @@ impl Sprt {
         }
     }
 
-    /// Sample variance of the observations, floored at [`MIN_VARIANCE`].
-    pub fn variance(&self) -> f64 {
+    /// Observed sample variance, reported as zero with fewer than two samples.
+    pub fn observed_variance(&self) -> f64 {
         if self.n < 2 {
-            return MIN_VARIANCE;
+            return 0.0;
         }
         let n = self.n as f64;
         let mean = self.mean();
         let var = (self.sum_sq - n * mean * mean) / (n - 1.0);
-        var.max(MIN_VARIANCE)
+        var.max(0.0)
+    }
+
+    /// Variance used by the LLR, floored at [`MIN_VARIANCE`].
+    pub fn variance(&self) -> f64 {
+        self.observed_variance().max(MIN_VARIANCE)
     }
 
     /// Lower stopping boundary — cross it and H0 is accepted.
@@ -458,17 +470,24 @@ impl Sprt {
 /// Outcome of a sequential mirrored-deal comparison.
 #[derive(Clone, Debug)]
 pub struct SprtRun {
+    /// All attempted pairs, including an incomplete final pair if any.
     pub pairs_played: u64,
+    /// Complete paired observations included in the reported statistics.
+    pub pairs_observed: u64,
+    /// Wins from complete pairs only.
     pub a_match_wins: u64,
     pub b_match_wins: u64,
-    pub drawn_matches: u64,
+    /// Matches that failed to reach the target in the incomplete final pair.
+    pub unfinished_matches: u64,
     pub status: SprtStatus,
     pub llr: f64,
-    /// Mean of A's pair scores — the paired estimate of A's match winrate.
+    /// Mean of A's complete pair scores. Zero when no pair was observed.
     pub mean_pair_score: f64,
-    /// Variance of the paired observations.
+    /// Raw sample variance of the paired observations.
     pub pair_variance: f64,
-    /// Variance of the *unpaired* per-match results, for comparison. The ratio
+    /// Floored variance used for the sequential stopping rule.
+    pub stopping_variance: f64,
+    /// Variance of the *unpaired* results from complete pairs. The ratio
     /// against `pair_variance` is the realized benefit of mirroring, measured
     /// rather than assumed.
     pub match_variance: f64,
@@ -479,10 +498,9 @@ impl SprtRun {
     /// paired variance, both expressed per match. Above 1.0 means mirroring
     /// helped. `None` when the paired variance is degenerate.
     pub fn variance_reduction(&self) -> Option<f64> {
-        // A pair is two matches, so its per-match variance is a quarter of the
-        // pair-score variance times four... which is to say: comparing the
-        // variance of a pair mean against the variance of a single match needs
-        // the pair variance doubled to put both on a per-match footing.
+        // At N pairs, the paired mean has variance pair_variance / N.
+        // The independent-match estimate uses 2N trials, so its variance
+        // would be match_variance / (2N).
         let paired_per_match = self.pair_variance * 2.0;
         if paired_per_match <= 0.0 || self.match_variance <= 0.0 {
             // A perfectly one-sided run has no variance on either footing, so
@@ -494,7 +512,10 @@ impl SprtRun {
     }
 }
 
-/// Run mirrored pairs until the SPRT decides or `max_pairs` is reached.
+/// Run mirrored pairs until the SPRT decides, `max_pairs` is reached, or a
+/// match cannot finish. Any incomplete pair is excluded from both paired and
+/// unpaired statistics. The run stops without a verdict in that case because
+/// selectively discarding such pairs could bias the comparison.
 ///
 /// Seeds are derived from `base_seed` and the pair index, so a run is fully
 /// reproducible and two competitors can be given *the same* deal stream.
@@ -510,7 +531,8 @@ pub fn run_mirrored_sprt(
     let mut test = Sprt::new(sprt);
     let mut a_match_wins = 0;
     let mut b_match_wins = 0;
-    let mut drawn_matches = 0;
+    let mut unfinished_matches = 0;
+    let mut pairs_played = 0;
     // Unpaired per-match statistics, tracked purely to measure what mirroring
     // bought us.
     let mut match_n = 0u64;
@@ -525,13 +547,20 @@ pub fn run_mirrored_sprt(
             base_seed.wrapping_add(pair_index),
             config,
         );
+        pairs_played += 1;
+
+        let Some(pair_score) = outcome.a_score() else {
+            unfinished_matches = u64::from(outcome.match_a.winner.is_none())
+                + u64::from(outcome.match_b.winner.is_none());
+            break;
+        };
 
         for (m, a_seat) in [(&outcome.match_a, 0), (&outcome.match_b, 1)] {
             let a_won = m.won_by(a_seat);
-            match m.winner {
-                Some(_) if a_won => a_match_wins += 1,
-                Some(_) => b_match_wins += 1,
-                None => drawn_matches += 1,
+            if a_won {
+                a_match_wins += 1;
+            } else {
+                b_match_wins += 1;
             }
             let score = f64::from(u8::from(a_won));
             match_n += 1;
@@ -539,7 +568,7 @@ pub fn run_mirrored_sprt(
             match_sum_sq += score * score;
         }
 
-        test.observe(outcome.a_score());
+        test.observe(pair_score);
         if test.status() != SprtStatus::Continue {
             break;
         }
@@ -554,14 +583,20 @@ pub fn run_mirrored_sprt(
     };
 
     SprtRun {
-        pairs_played: test.observations(),
+        pairs_played,
+        pairs_observed: test.observations(),
         a_match_wins,
         b_match_wins,
-        drawn_matches,
-        status: test.status(),
+        unfinished_matches,
+        status: if unfinished_matches > 0 {
+            SprtStatus::Incomplete
+        } else {
+            test.status()
+        },
         llr: test.llr(),
         mean_pair_score: test.mean(),
-        pair_variance: test.variance(),
+        pair_variance: test.observed_variance(),
+        stopping_variance: test.variance(),
         match_variance,
     }
 }
@@ -817,7 +852,73 @@ mod tests {
         // Every match went the same way, so neither footing has any variance;
         // the ratio is undefined, not zero.
         assert_eq!(run.match_variance, 0.0);
+        assert_eq!(run.pair_variance, 0.0);
+        assert_eq!(run.stopping_variance, MIN_VARIANCE);
         assert_eq!(run.variance_reduction(), None);
+    }
+
+    #[test]
+    fn split_pairs_report_zero_observed_variance_without_changing_the_stopping_rule() {
+        let deals = DealTable::new();
+        let strategy = PureStrategy::strongest_face_up();
+        let config = SprtConfig::default();
+        let run = run_mirrored_sprt(&deals, &strategy, &strategy, config, &short_match(), 200, 1);
+
+        assert_eq!(run.pairs_played, config.min_observations);
+        assert_eq!(run.pairs_observed, run.pairs_played);
+        assert_eq!(run.mean_pair_score, 0.5);
+        assert_eq!(run.pair_variance, 0.0);
+        assert_eq!(run.stopping_variance, MIN_VARIANCE);
+        assert!(run.match_variance > 0.0);
+        assert_eq!(run.variance_reduction(), None);
+        assert_eq!(run.status, SprtStatus::AcceptH0);
+    }
+
+    #[test]
+    fn an_incomplete_pair_has_no_observation_even_if_one_match_finished() {
+        let pair = PairOutcome {
+            match_a: MatchOutcome {
+                winner: Some(0),
+                hands_played: 4,
+                score: Score { zero: 4, one: 2 },
+            },
+            match_b: MatchOutcome {
+                winner: None,
+                hands_played: 4,
+                score: Score { zero: 2, one: 3 },
+            },
+        };
+        assert_eq!(pair.a_match_wins(), 1);
+        assert_eq!(pair.a_score(), None);
+    }
+
+    #[test]
+    fn unfinished_matches_stop_the_run_without_counting_as_losses_or_draws() {
+        let deals = DealTable::new();
+        let strategy = PureStrategy::strongest_face_up();
+        let config = MatchConfig {
+            max_hands: 0,
+            ..short_match()
+        };
+        let run = run_mirrored_sprt(
+            &deals,
+            &strategy,
+            &strategy,
+            SprtConfig::default(),
+            &config,
+            200,
+            1,
+        );
+
+        assert_eq!(run.status, SprtStatus::Incomplete);
+        assert_eq!(run.pairs_played, 1);
+        assert_eq!(run.pairs_observed, 0);
+        assert_eq!(run.unfinished_matches, 2);
+        assert_eq!(run.a_match_wins, 0);
+        assert_eq!(run.b_match_wins, 0);
+        assert_eq!(run.match_variance, 0.0);
+        assert_eq!(run.pair_variance, 0.0);
+        assert_eq!(run.llr, 0.0);
     }
 
     #[test]

@@ -2241,6 +2241,15 @@ ever going to move by construction.
 
 ## Technical choices worth documenting
 
+The December 2026 evaluation review separated observed paired variance from
+the variance floor used by the sequential stopping rule. Deterministic
+mirrored self-play gives a split in every pair and zero observed pair
+variance. Its finite stopping denominator must not appear as measured
+variance reduction. An unfinished match now stops its comparison without a
+verdict or a scored observation from that pair. Neither correction changes
+the CFR training loop, game-tree action abstraction, or policy-format keys.
+See [plan 87](plans/87-llm-tournament-evaluation.md) for the evaluation policy.
+
 - **Rust** for the solver: zero-cost abstractions, no GC pauses during CFR
   iteration, easy interop with the existing game engine crate.
 - **Pre-built arena trees** rather than dynamic traversal: 30× per-iteration
@@ -2274,3 +2283,13 @@ Game with LLM-Assisted Algorithm Research*
    model (future work).
 
 **Venue:** AAAI, IJCAI, NeurIPS Game Theory workshop, or similar.
+
+## 2026-11-02: LLM client compatibility maintenance
+
+An offline request test during the Anthropic 2.3.0 dependency update found that
+the installed SDK rejects the harness's `temperature=0.7` argument. Anthropic
+requests now use the API's default sampling settings; OpenAI requests retain
+their existing temperature. Regression tests exercise the actual installed SDK
+request builders and response parsers using an in-memory HTTP transport. This
+maintenance check made no live provider calls and produced no new experiment
+or benchmark results. Earlier research results remain historical observations.
