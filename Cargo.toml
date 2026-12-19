@@ -17,5 +17,5 @@ rand = "0.10"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 thiserror = "2.0"
-truco-engine = { git = "https://github.com/baixada-cards/truco-engine", rev = "5dc5f0f787b4b2bfa8959ffe0a554031010f6303" }
+truco-engine = { git = "https://github.com/baixada-cards/truco-engine", rev = "894d8e24759b3a1d60c359e0ff3a32e00e296da4" }
 truco-policy-format = { path = "crates/truco-policy-format" }
