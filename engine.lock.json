@@ -1,7 +1,7 @@
 {
   "format": "baixada-engine-lock/v1",
   "repository": "https://github.com/baixada-cards/truco-engine",
-  "revision": "894d8e24759b3a1d60c359e0ff3a32e00e296da4",
+  "revision": "648bee2e25b6e02c1638ced890fe7a74af28cd78",
   "package": "truco-engine",
   "version": "0.1.0"
 }
